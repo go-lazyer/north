@@ -55,6 +55,12 @@ type Response struct {
 	Cookie []*http.Cookie
 }
 
+type MultipartFile struct {
+	FieldName string
+	FileName  string
+	Reader    io.Reader
+}
+
 func NewRequest() *Request {
 	return &Request{client: httpClient()}
 }
@@ -63,7 +69,7 @@ func httpClient() *http.Client {
 	return defaultClient()
 }
 
-func (r *Request) Do(method, u string, reader io.Reader) (Response, error) {
+func (r *Request) Do(ctx context.Context, method, u string, reader io.Reader) (Response, error) {
 
 	if u == "" {
 		return Response{}, errors.New("url is null")
@@ -72,7 +78,7 @@ func (r *Request) Do(method, u string, reader io.Reader) (Response, error) {
 		return Response{}, errors.New("method is null")
 	}
 
-	req, err := http.NewRequest(method, u, reader)
+	req, err := http.NewRequestWithContext(ctx, method, u, reader)
 	if err != nil {
 		return Response{}, err
 	}
@@ -177,8 +183,18 @@ func (req *Request) ToCurl(method, u string, reader io.Reader) string {
 	return curlCmd.String()
 }
 
+func (r *Request) UserAgent(agent string) *Request {
+	if r.header == nil {
+		r.header = make(map[string]string)
+	}
+	r.header["user-agent"] = agent
+	return r
+}
+
 func (r *Request) Header(header map[string]string) *Request {
-	r.header = make(map[string]string, len(header))
+	if r.header == nil {
+		r.header = make(map[string]string, len(header))
+	}
 	for k, v := range header {
 		r.header[k] = v
 	}
@@ -200,45 +216,46 @@ func (r *Request) Timeout(timeout int) *Request {
 	r.timeout = timeout
 	return r
 }
-func (r *Request) Get(u string) (Response, error) {
-	return r.Do("GET", u, nil)
+
+func (r *Request) Get(ctx context.Context, u string) (Response, error) {
+	return r.Do(ctx, "GET", u, nil)
 }
-func (r *Request) PatchJson(u string, json string) (Response, error) {
+func (r *Request) PatchJson(ctx context.Context, u string, json string) (Response, error) {
 	if r.header == nil {
 		r.header = make(map[string]string)
 	}
 	r.header["content-type"] = CONTENT_TYPE_JSON
 
-	return r.Do("PATCH", u, strings.NewReader(json))
+	return r.Do(ctx, "PATCH", u, strings.NewReader(json))
 }
 
-func (r *Request) PostJson(u string, json string) (Response, error) {
+func (r *Request) PostJson(ctx context.Context, u string, json string) (Response, error) {
 	if r.header == nil {
 		r.header = make(map[string]string)
 	}
 	r.header["content-type"] = CONTENT_TYPE_JSON
 
-	return r.Do("POST", u, strings.NewReader(json))
+	return r.Do(ctx, "POST", u, strings.NewReader(json))
 }
 
 // 换行分隔的 JSON（Newline Delimited JSON），每一行是一个独立 JSON，专门用于流式传输、大数据、日志、事件推送
-func (r *Request) PostNdjson(u string, json string) (Response, error) {
+func (r *Request) PostNdjson(ctx context.Context, u string, json string) (Response, error) {
 	if r.header == nil {
 		r.header = make(map[string]string)
 	}
 	r.header["content-type"] = CONTENT_TYPE_NDJSON
 
-	return r.Do("POST", u, strings.NewReader(json))
+	return r.Do(ctx, "POST", u, strings.NewReader(json))
 }
-func (r *Request) PostText(u string, json string) (Response, error) {
+func (r *Request) PostText(ctx context.Context, u string, json string) (Response, error) {
 	if r.header == nil {
 		r.header = make(map[string]string)
 	}
 	r.header["content-type"] = CONTENT_TYPE_TEXT
 
-	return r.Do("POST", u, strings.NewReader(json))
+	return r.Do(ctx, "POST", u, strings.NewReader(json))
 }
-func (r *Request) PostForm(u string, data url.Values) (Response, error) {
+func (r *Request) PostForm(ctx context.Context, u string, data url.Values) (Response, error) {
 	if r.header == nil {
 		r.header = make(map[string]string)
 	}
@@ -247,76 +264,37 @@ func (r *Request) PostForm(u string, data url.Values) (Response, error) {
 	}
 	r.header["content-type"] = CONTENT_TYPE_FORM
 
-	return r.Do("POST", u, bytes.NewBufferString(data.Encode()))
+	return r.Do(ctx, "POST", u, bytes.NewBufferString(data.Encode()))
 }
 
-// 二进制
-func (r *Request) PostStream(u string, bin []byte) (Response, error) {
-	if r.header == nil {
-		r.header = make(map[string]string)
-	}
-
-	r.header["content-type"] = CONTENT_TYPE_STREAM
-
-	return r.Do("POST", u, bytes.NewReader(bin))
-}
-
-// 二进制
-func (r *Request) PutStream(u string, bin []byte) (Response, error) {
-	if r.header == nil {
-		r.header = make(map[string]string)
-	}
-
-	r.header["content-type"] = CONTENT_TYPE_STREAM
-
-	return r.Do("PUT", u, bytes.NewReader(bin))
-}
-func (r *Request) PutJson(u string, json string) (Response, error) {
-	if r.header == nil {
-		r.header = make(map[string]string)
-	}
-	r.header["content-type"] = CONTENT_TYPE_JSON
-
-	return r.Do("PUT", u, strings.NewReader(json))
-}
-
-func (r *Request) PostData(u string, fileName string, fileHeader *multipart.FileHeader, data map[string]string) (Response, error) {
-	if fileHeader == nil {
-		return Response{}, errors.New("fileHeader is nil")
-	}
-	if fileName == "" {
-		fileName = "file"
-	}
-
+func (r *Request) PostData(ctx context.Context, u string, data map[string]string, files ...MultipartFile) (Response, error) {
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
-	// 2. 添加文件字段
-	file, err := fileHeader.Open()
-	if err != nil {
-		return Response{}, err
-	}
-	defer file.Close()
+	for _, file := range files {
+		if file.Reader == nil {
+			return Response{}, errors.New("file reader is nil")
+		}
+		fieldName := file.FieldName
+		if fieldName == "" {
+			fieldName = "file"
+		}
 
-	// 创建表单文件字段（字段名可自定义，如 "file"）
-	part, err := writer.CreateFormFile(fileName, fileHeader.Filename)
-	if err != nil {
-		return Response{}, err
+		part, err := writer.CreateFormFile(fieldName, file.FileName)
+		if err != nil {
+			return Response{}, err
+		}
+		if _, err := io.Copy(part, file.Reader); err != nil {
+			return Response{}, err
+		}
 	}
 
-	// 将文件内容写入表单字段
-	if _, err := io.Copy(part, file); err != nil {
-		return Response{}, err
-	}
-
-	// 3. 添加其他字段
 	for key, value := range data {
 		if err := writer.WriteField(key, value); err != nil {
 			return Response{}, err
 		}
 	}
 
-	// 4. 关闭写入器，完成表单的构建
 	if err := writer.Close(); err != nil {
 		return Response{}, err
 	}
@@ -325,13 +303,43 @@ func (r *Request) PostData(u string, fileName string, fileHeader *multipart.File
 	}
 	r.header["content-type"] = writer.FormDataContentType()
 
-	return r.Do("POST", u, bytes.NewReader(body.Bytes()))
+	return r.Do(ctx, "POST", u, bytes.NewReader(body.Bytes()))
 }
 
-func (r *Request) Delete(u string) (Response, error) {
-	return r.Do("DELETE", u, nil)
+// 二进制
+func (r *Request) PostStream(ctx context.Context, u string, bin []byte) (Response, error) {
+	if r.header == nil {
+		r.header = make(map[string]string)
+	}
+
+	r.header["content-type"] = CONTENT_TYPE_STREAM
+
+	return r.Do(ctx, "POST", u, bytes.NewReader(bin))
 }
-func (r *Request) Download(rawURL string, file string) error {
+
+// 二进制
+func (r *Request) PutStream(ctx context.Context, u string, bin []byte) (Response, error) {
+	if r.header == nil {
+		r.header = make(map[string]string)
+	}
+
+	r.header["content-type"] = CONTENT_TYPE_STREAM
+
+	return r.Do(ctx, "PUT", u, bytes.NewReader(bin))
+}
+func (r *Request) PutJson(ctx context.Context, u string, json string) (Response, error) {
+	if r.header == nil {
+		r.header = make(map[string]string)
+	}
+	r.header["content-type"] = CONTENT_TYPE_JSON
+
+	return r.Do(ctx, "PUT", u, strings.NewReader(json))
+}
+
+func (r *Request) Delete(ctx context.Context, u string) (Response, error) {
+	return r.Do(ctx, "DELETE", u, nil)
+}
+func (r *Request) Download(ctx context.Context, rawURL string, file string) error {
 	// 创建一个文件用于保存
 	filePath, _ := filepath.Split(file)
 	if filePath != "" {
@@ -345,7 +353,7 @@ func (r *Request) Download(rawURL string, file string) error {
 	}
 	defer out.Close()
 
-	resp, err := r.Get(rawURL)
+	resp, err := r.Get(ctx, rawURL)
 	if err != nil {
 		return err
 	}

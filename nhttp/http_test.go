@@ -1,8 +1,12 @@
 package nhttp
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -136,13 +140,14 @@ func TestRequest_ToCurl(t *testing.T) {
 func TestRequest_Do_InvalidURL(t *testing.T) {
 	r := NewRequest()
 	// 空 URL
-	_, err := r.Do("GET", "", nil)
+	ctx := context.Background()
+	_, err := r.Do(ctx, "GET", "", nil)
 	if err == nil {
 		t.Errorf("空 URL 应返回错误")
 	}
 
 	// 空 method
-	_, err = r.Do("", "http://example.com", nil)
+	_, err = r.Do(ctx, "", "http://example.com", nil)
 	if err == nil {
 		t.Errorf("空 method 应返回错误")
 	}
@@ -158,7 +163,7 @@ func TestRequest_Do_WithMockServer(t *testing.T) {
 	defer server.Close()
 
 	r := NewRequest()
-	resp, err := r.Get(server.URL)
+	resp, err := r.Get(context.Background(), server.URL)
 	if err != nil {
 		t.Fatalf("Get 失败: %v", err)
 	}
@@ -184,12 +189,78 @@ func TestRequest_PostJson_WithMockServer(t *testing.T) {
 	defer server.Close()
 
 	r := NewRequest()
-	resp, err := r.PostJson(server.URL, `{"name":"test"}`)
+	resp, err := r.PostJson(context.Background(), server.URL, `{"name":"test"}`)
 	if err != nil {
 		t.Fatalf("PostJson 失败: %v", err)
 	}
 	if resp.Status != 200 {
 		t.Errorf("期望状态码 200，实际 %d", resp.Status)
+	}
+}
+
+func TestRequest_PostData_LocalFile(t *testing.T) {
+	const fileContent = "local file contents"
+	filePath := filepath.Join(t.TempDir(), "upload.txt")
+	if err := os.WriteFile(filePath, []byte(fileContent), 0600); err != nil {
+		t.Fatalf("创建测试文件失败: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("解析 multipart 表单失败: %v", err)
+			return
+		}
+
+		uploadedFile, header, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("读取上传文件失败: %v", err)
+			return
+		}
+		defer uploadedFile.Close()
+
+		if header.Filename != filepath.Base(filePath) {
+			t.Errorf("期望文件名 %q，实际 %q", filepath.Base(filePath), header.Filename)
+		}
+		content, err := io.ReadAll(uploadedFile)
+		if err != nil {
+			t.Errorf("读取上传内容失败: %v", err)
+			return
+		}
+		if string(content) != fileContent {
+			t.Errorf("期望文件内容 %q，实际 %q", fileContent, content)
+		}
+		if r.FormValue("description") != "test upload" {
+			t.Errorf("期望 description 为 %q，实际 %q", "test upload", r.FormValue("description"))
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		t.Fatalf("打开测试文件失败: %v", err)
+	}
+	defer file.Close()
+
+	resp, err := NewRequest().PostData(context.Background(), server.URL, map[string]string{
+		"description": "test upload",
+	}, MultipartFile{
+		FieldName: "file",
+		FileName:  filepath.Base(filePath),
+		Reader:    file,
+	})
+	if err != nil {
+		t.Fatalf("PostData 上传本地文件失败: %v", err)
+	}
+	if resp.Status != http.StatusOK {
+		t.Errorf("期望状态码 200，实际 %d", resp.Status)
+	}
+}
+
+func TestRequest_PostData_NilReader(t *testing.T) {
+	_, err := NewRequest().PostData(context.Background(), "http://example.com", nil, MultipartFile{})
+	if err == nil {
+		t.Fatal("file 为 nil 时应返回错误")
 	}
 }
 
@@ -203,7 +274,7 @@ func TestRequest_Delete_WithMockServer(t *testing.T) {
 	defer server.Close()
 
 	r := NewRequest()
-	resp, err := r.Delete(server.URL)
+	resp, err := r.Delete(context.Background(), server.URL)
 	if err != nil {
 		t.Fatalf("Delete 失败: %v", err)
 	}

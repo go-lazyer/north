@@ -125,3 +125,57 @@ func TestCompactJson(t *testing.T) {
 		}
 	}
 }
+
+func TestHasPhone(t *testing.T) {
+	tests := []struct {
+		input string
+		want  bool
+	}{
+		{input: "138⭕️0138000", want: true},
+		{input: "联系电话：13800138000", want: true},
+		{input: "联系电话：１３８００１３８０００", want: true},
+		{input: "联系电话：1,2,800138000", want: false},
+		{input: "联系电话：15321985855", want: true},
+		{input: "联系电话：①53219858⑳", want: true},
+		{input: "联系电话：一53219858⑳", want: true},
+		{input: "联系电话：	⒈53219858⑳", want: true},
+		{input: "联系电话：", want: false},
+	}
+
+	for _, tt := range tests {
+		if got := HasPhone(tt.input); got != tt.want {
+			t.Errorf("HasPhone(%q) = %t, want %t", tt.input, got, tt.want)
+		}
+	}
+
+}
+
+func TestHasWechat(t *testing.T) {
+	tests := []struct {
+		input string
+		want  bool
+	}{
+		{input: "微信号：north_test-01", want: true},
+		{input: "微訊號：north_test-01", want: true},
+		{input: "绿泡泡：north_test-01", want: true},
+		{input: "綠泡泡：north_test-01", want: true},
+		{input: "加V：wxid_abc123", want: true},
+		{input: "VX：Ｌａｚｙｅｒ＿０１", want: true},
+		{input: "+v _north", want: true},
+		{input: "north_test-01", want: false},
+		{input: "微信号：123456", want: false},
+		{input: "微信号：-north", want: false},
+		{input: "微信号：abcde", want: false},
+		{input: "微信号：north.test", want: false},
+		{input: "微信号：north_01-test1234567", want: true},
+		{input: "微信号：xabcdefghijklmnopqrstuv", want: false},
+		{input: "微信号：Lazyer@01", want: true},
+		{input: "", want: false},
+	}
+
+	for _, tt := range tests {
+		if got := HasWechat(tt.input); got != tt.want {
+			t.Errorf("HasWechat(%q) = %t, want %t", tt.input, got, tt.want)
+		}
+	}
+}
